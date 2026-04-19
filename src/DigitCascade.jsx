@@ -435,11 +435,7 @@ function findPeaks(smoothed, rawBins, minFrac = 0.04) {
 
 // ── Attractor Histogram (SVG) ─────────────────────────────────────────────────
 
-const REFS = [
-  { d: 1 / 3,   label: "1/3",      color: "#ffcc00", dash: "5,3" },
-  { d: 0.175,   label: "ρ₂≈0.175", color: "#ff6699", dash: "2,4" },
-  { d: 0.341,   label: "ρ₁≈0.341", color: "#aa77ff", dash: "2,4" },
-];
+// REFS built dynamically inside AttractorHistogram based on current base
 
 function AttractorHistogram({ densities, base }) {
   const bins   = buildHistogram(densities);
@@ -447,6 +443,15 @@ function AttractorHistogram({ densities, base }) {
   const peaks  = findPeaks(smooth, bins);
   const maxC   = Math.max(...bins, 1);
   const total  = densities.length;
+
+  // ρ₁ ≈ 0.350 (empirical primary sub-attractor); halving cascade: ρ₁ → ρ₁/2 → ρ₁/4
+  const rho1  = 0.350;
+  const REFS  = [
+    { d: 3 / base,    label: `3/${base}`,  color: "#ffcc00", dash: "5,3" },
+    { d: rho1,        label: "ρ₁≈0.35",   color: "#aa77ff", dash: "3,3" },
+    { d: rho1 / 2,    label: "ρ₁/2",      color: "#ff6699", dash: "2,4" },
+    { d: rho1 / 4,    label: "ρ₁/4",      color: "#ff3355", dash: "1,5" },
+  ];
 
   const W = 600, H = 210;
   const pL = 46, pR = 14, pT = 24, pB = 36;
@@ -598,12 +603,9 @@ function AttractorAnalysisPanel({ base }) {
       results.random.push(computeSteadyStateDensity(seed, base));
     }
 
-    // ── 2. Coset-pure seeds ──────────────────────────────────────────────────
-    const cosets = [
-      [3, 6, 9].filter((v) => v <= base),   // coset 0
-      [1, 4, 7].filter((v) => v <= base),   // coset 1
-      [2, 5, 8].filter((v) => v <= base),   // coset 2
-    ];
+    // ── 2. Coset-pure seeds (full base-aware cosets via getMod3Group) ───────────
+    const allDigits = Array.from({ length: base }, (_, i) => i + 1);
+    const cosets    = [0, 1, 2].map((c) => allDigits.filter((v) => getMod3Group(v, base) === c));
     const cosetKeys = ["coset0", "coset1", "coset2"];
     cosets.forEach((coset, ci) => {
       if (!coset.length) return;
@@ -684,13 +686,21 @@ function AttractorAnalysisPanel({ base }) {
           <AttractorHistogram densities={densities} base={base} />
 
           {/* Coset breakdown */}
-          {breakdown && (
+          {breakdown && (() => {
+            const allD = Array.from({ length: base }, (_, i) => i + 1);
+            const cosetDigits = [0, 1, 2].map((c) => allD.filter((v) => getMod3Group(v, base) === c));
+            const cosetLabel  = (c) => {
+              const d = cosetDigits[c];
+              const shown = d.slice(0, 5).join(",");
+              return `Coset ${c} (${shown}${d.length > 5 ? "…" : ""})`;
+            };
+            return (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 20, marginTop: 14 }}>
               {[
-                { key: "random", label: "Random", color: "#888" },
-                { key: "coset0", label: "Coset 0 (3,6,9)", color: MOD3_COLORS[0] },
-                { key: "coset1", label: "Coset 1 (1,4,7)", color: MOD3_COLORS[1] },
-                { key: "coset2", label: "Coset 2 (2,5,8)", color: MOD3_COLORS[2] },
+                { key: "random", label: "Random",      color: "#888"         },
+                { key: "coset0", label: cosetLabel(0), color: MOD3_COLORS[0] },
+                { key: "coset1", label: cosetLabel(1), color: MOD3_COLORS[1] },
+                { key: "coset2", label: cosetLabel(2), color: MOD3_COLORS[2] },
               ].map(({ key, label, color }) => {
                 const arr = breakdown[key];
                 if (!arr.length) return null;
@@ -709,7 +719,8 @@ function AttractorAnalysisPanel({ base }) {
                 );
               })}
             </div>
-          )}
+            );
+          })()}
         </>
       ) : (
         <div
