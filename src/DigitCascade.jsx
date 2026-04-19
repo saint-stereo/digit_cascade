@@ -72,6 +72,26 @@ function detectPeriod(rows) {
   return null;
 }
 
+// Runs CA to cycle detection, returns density of the attractor cycle only.
+function computeSteadyStateDensity(seed, base, maxRows = 400) {
+  const specialDigits = getSpecialDigits(base);
+  const rows = [[...seed]];
+  const keyToIndex = new Map([[seed.join(","), 0]]);
+
+  for (let i = 1; i < maxRows; i++) {
+    const next = nextRowFixed(rows[i - 1], base);
+    const key = next.join(",");
+    if (keyToIndex.has(key)) {
+      // Cycle: rows[cycleStart … i-1] is one full period
+      return computeGlobalDensity(rows.slice(keyToIndex.get(key)), specialDigits);
+    }
+    keyToIndex.set(key, i);
+    rows.push(next);
+  }
+  // Cycle not found within budget — use tail as proxy
+  return computeGlobalDensity(rows.slice(-40), specialDigits);
+}
+
 // ── Mod-3 coset grouping ──────────────────────────────────────────────────────
 
 function getMod3Group(val, base) {
@@ -375,6 +395,347 @@ function NumInput({ label, value, onChange, min, max, width = 70 }) {
   );
 }
 
+// ── Histogram utilities ───────────────────────────────────────────────────────
+
+const HIST_BINS = 60;
+
+function buildHistogram(densities) {
+  const bins = new Array(HIST_BINS).fill(0);
+  densities.forEach((d) => {
+    bins[Math.min(Math.floor(d * HIST_BINS), HIST_BINS - 1)]++;
+  });
+  return bins;
+}
+
+function smoothBins(bins, w = 1) {
+  return bins.map((_, i) => {
+    let s = 0, n = 0;
+    for (let j = i - w; j <= i + w; j++) {
+      if (j >= 0 && j < bins.length) { s += bins[j]; n++; }
+    }
+    return s / n;
+  });
+}
+
+function findPeaks(smoothed, rawBins, minFrac = 0.04) {
+  const maxV = Math.max(...rawBins);
+  const threshold = maxV * minFrac;
+  const peaks = [];
+  for (let i = 1; i < smoothed.length - 1; i++) {
+    if (
+      smoothed[i] > smoothed[i - 1] &&
+      smoothed[i] > smoothed[i + 1] &&
+      rawBins[i] >= threshold
+    ) {
+      peaks.push({ bin: i, density: (i + 0.5) / HIST_BINS, count: rawBins[i] });
+    }
+  }
+  return peaks.sort((a, b) => b.count - a.count);
+}
+
+// ── Attractor Histogram (SVG) ─────────────────────────────────────────────────
+
+const REFS = [
+  { d: 1 / 3,   label: "1/3",      color: "#ffcc00", dash: "5,3" },
+  { d: 0.175,   label: "ρ₂≈0.175", color: "#ff6699", dash: "2,4" },
+  { d: 0.341,   label: "ρ₁≈0.341", color: "#aa77ff", dash: "2,4" },
+];
+
+function AttractorHistogram({ densities, base }) {
+  const bins   = buildHistogram(densities);
+  const smooth = smoothBins(bins, 2);
+  const peaks  = findPeaks(smooth, bins);
+  const maxC   = Math.max(...bins, 1);
+  const total  = densities.length;
+
+  const W = 600, H = 210;
+  const pL = 46, pR = 14, pT = 24, pB = 36;
+  const cW = W - pL - pR;
+  const cH = H - pT - pB;
+  const bW = cW / HIST_BINS;
+
+  const px  = (d)  => pL + d * cW;         // density → svg x
+  const bx  = (i)  => pL + (i / HIST_BINS) * cW;
+  const by  = (c)  => pT + cH - (c / maxC) * cH;
+  const bh  = (c)  => (c / maxC) * cH;
+
+  // x-axis tick positions
+  const xTicks = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+
+  // Mean & std dev for annotation
+  const mean = densities.reduce((a, v) => a + v, 0) / total;
+  const std  = Math.sqrt(densities.reduce((a, v) => a + (v - mean) ** 2, 0) / total);
+
+  return (
+    <div>
+      <svg
+        width="100%"
+        viewBox={`0 0 ${W} ${H}`}
+        style={{ display: "block", fontFamily: "Courier New, monospace" }}
+      >
+        {/* Chart background */}
+        <rect x={pL} y={pT} width={cW} height={cH} fill="#050508" />
+
+        {/* Horizontal grid */}
+        {[0.25, 0.5, 0.75, 1.0].map((f) => (
+          <line
+            key={f}
+            x1={pL} y1={pT + cH - f * cH}
+            x2={pL + cW} y2={pT + cH - f * cH}
+            stroke="#141420" strokeWidth={1}
+          />
+        ))}
+
+        {/* Bars */}
+        {bins.map((c, i) => {
+          if (c === 0) return null;
+          const density = (i + 0.5) / HIST_BINS;
+          const hue = (1 - density) * 220; // blue→green→red
+          return (
+            <rect
+              key={i}
+              x={bx(i)} y={by(c)}
+              width={Math.max(bW - 0.8, 0.8)} height={bh(c)}
+              fill={`hsl(${hue},70%,52%)`}
+              opacity={0.9}
+            />
+          );
+        })}
+
+        {/* Reference lines */}
+        {REFS.map((r) => (
+          <g key={r.label}>
+            <line
+              x1={px(r.d)} y1={pT}
+              x2={px(r.d)} y2={pT + cH}
+              stroke={r.color} strokeWidth={1.5} strokeDasharray={r.dash}
+            />
+            <text x={px(r.d) + 3} y={pT + 11} fill={r.color} fontSize={8}>
+              {r.label}
+            </text>
+          </g>
+        ))}
+
+        {/* Peak markers */}
+        {peaks.slice(0, 6).map((p) => (
+          <circle
+            key={p.bin}
+            cx={bx(p.bin) + bW / 2}
+            cy={by(p.count) - 5}
+            r={3.5}
+            fill="#fff"
+            opacity={0.85}
+          />
+        ))}
+
+        {/* X axis */}
+        <line x1={pL} y1={pT + cH} x2={pL + cW} y2={pT + cH} stroke="#333" strokeWidth={1} />
+        {xTicks.map((v) => (
+          <g key={v}>
+            <line
+              x1={px(v)} y1={pT + cH}
+              x2={px(v)} y2={pT + cH + 4}
+              stroke="#333" strokeWidth={1}
+            />
+            <text x={px(v)} y={H - pB + 16} textAnchor="middle" fill="#444" fontSize={7}>
+              {v === 0 ? "0" : v.toFixed(1)}
+            </text>
+          </g>
+        ))}
+
+        {/* Y axis */}
+        <line x1={pL} y1={pT} x2={pL} y2={pT + cH} stroke="#333" strokeWidth={1} />
+        <text x={pL - 4} y={pT + cH} textAnchor="end" fill="#333" fontSize={7}>0</text>
+        <text x={pL - 4} y={pT + 4} textAnchor="end" fill="#333" fontSize={7}>{maxC}</text>
+
+        {/* Stats annotation */}
+        <text x={pL + cW - 2} y={pT + 11} textAnchor="end" fill="#444" fontSize={8}>
+          {`μ=${mean.toFixed(4)}  σ=${std.toFixed(4)}  n=${total}`}
+        </text>
+      </svg>
+
+      {/* Detected peaks */}
+      {peaks.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 8, fontSize: 10 }}>
+          <span style={{ color: "#444" }}>PEAKS:</span>
+          {peaks.slice(0, 8).map((p, i) => (
+            <span key={i} style={{ color: "#fff" }}>
+              ρ={p.density.toFixed(3)}{" "}
+              <span style={{ color: "#555" }}>({((p.count / total) * 100).toFixed(1)}%)</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Interpretation hint */}
+      <div style={{ marginTop: 10, fontSize: 9, color: "#2a2a3a", lineHeight: 1.7 }}>
+        Single peak near 1/3 → single attractor &nbsp;·&nbsp;
+        Multiple peaks → basin hierarchy &nbsp;·&nbsp;
+        White dots = detected local maxima
+      </div>
+    </div>
+  );
+}
+
+// ── Attractor Analysis Panel ──────────────────────────────────────────────────
+
+function AttractorAnalysisPanel({ base }) {
+  const [seedCount, setSeedCount] = useState(2000);
+  const [minLen,    setMinLen   ] = useState(4);
+  const [maxLen,    setMaxLen   ] = useState(18);
+  const [densities, setDensities] = useState([]);
+  const [running,   setRunning  ] = useState(false);
+  const [breakdown, setBreakdown] = useState(null);
+
+  const runAnalysis = useCallback(() => {
+    setRunning(true);
+    const results = { random: [], coset0: [], coset1: [], coset2: [] };
+
+    // ── 1. Random seeds ──────────────────────────────────────────────────────
+    for (let i = 0; i < seedCount; i++) {
+      const len  = minLen + Math.floor(Math.random() * (maxLen - minLen + 1));
+      const seed = Array.from({ length: len }, () => Math.floor(Math.random() * base) + 1);
+      results.random.push(computeSteadyStateDensity(seed, base));
+    }
+
+    // ── 2. Coset-pure seeds ──────────────────────────────────────────────────
+    const cosets = [
+      [3, 6, 9].filter((v) => v <= base),   // coset 0
+      [1, 4, 7].filter((v) => v <= base),   // coset 1
+      [2, 5, 8].filter((v) => v <= base),   // coset 2
+    ];
+    const cosetKeys = ["coset0", "coset1", "coset2"];
+    cosets.forEach((coset, ci) => {
+      if (!coset.length) return;
+      for (let len = minLen; len <= Math.min(maxLen, 14); len++) {
+        for (let k = 0; k < 30; k++) {
+          const seed = Array.from({ length: len }, () => coset[Math.floor(Math.random() * coset.length)]);
+          results[cosetKeys[ci]].push(computeSteadyStateDensity(seed, base));
+        }
+      }
+    });
+
+    // ── 3. Single-value seeds (each digit repeated) ──────────────────────────
+    for (let v = 1; v <= base; v++) {
+      for (let len = minLen; len <= Math.min(maxLen, 16); len++) {
+        const seed = Array(len).fill(v);
+        results.random.push(computeSteadyStateDensity(seed, base));
+      }
+    }
+
+    const all = [
+      ...results.random,
+      ...results.coset0,
+      ...results.coset1,
+      ...results.coset2,
+    ];
+    setDensities(all);
+    setBreakdown(results);
+    setRunning(false);
+  }, [base, seedCount, minLen, maxLen]);
+
+  return (
+    <div
+      style={{
+        background: "#111118",
+        border: "1px solid #222",
+        padding: 16,
+        borderRadius: 4,
+        marginBottom: 16,
+      }}
+    >
+      <SectionLabel>ATTRACTOR ANALYSIS · STEADY-STATE DENSITY DISTRIBUTION</SectionLabel>
+
+      {/* Controls */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end", marginBottom: 14 }}>
+        <NumInput label="RANDOM SEEDS" value={seedCount} onChange={setSeedCount} min={100} max={10000} width={80} />
+        <NumInput label="MIN LEN"      value={minLen}    onChange={setMinLen}    min={2}   max={30}    width={58} />
+        <NumInput label="MAX LEN"      value={maxLen}    onChange={setMaxLen}    min={4}   max={50}    width={58} />
+
+        <button
+          onClick={runAnalysis}
+          disabled={running}
+          style={{
+            background: running ? "#1a1a1a" : "#ff3366",
+            border: "none",
+            color: running ? "#555" : "#000",
+            padding: "8px 18px",
+            fontSize: 11,
+            fontFamily: "inherit",
+            cursor: running ? "not-allowed" : "pointer",
+            borderRadius: 2,
+            letterSpacing: "0.1em",
+            fontWeight: 900,
+          }}
+        >
+          {running ? "RUNNING…" : "RUN ANALYSIS"}
+        </button>
+
+        {densities.length > 0 && (
+          <span style={{ fontSize: 10, color: "#444" }}>
+            {densities.length} seeds · DR{base} base
+          </span>
+        )}
+      </div>
+
+      {/* Histogram or placeholder */}
+      {densities.length > 0 ? (
+        <>
+          <AttractorHistogram densities={densities} base={base} />
+
+          {/* Coset breakdown */}
+          {breakdown && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 20, marginTop: 14 }}>
+              {[
+                { key: "random", label: "Random", color: "#888" },
+                { key: "coset0", label: "Coset 0 (3,6,9)", color: MOD3_COLORS[0] },
+                { key: "coset1", label: "Coset 1 (1,4,7)", color: MOD3_COLORS[1] },
+                { key: "coset2", label: "Coset 2 (2,5,8)", color: MOD3_COLORS[2] },
+              ].map(({ key, label, color }) => {
+                const arr = breakdown[key];
+                if (!arr.length) return null;
+                const mean = arr.reduce((a, v) => a + v, 0) / arr.length;
+                return (
+                  <div key={key} style={{ fontSize: 10 }}>
+                    <span style={{ color, marginRight: 6 }}>■</span>
+                    <span style={{ color: "#666" }}>{label}</span>
+                    <span style={{ color: "#888", marginLeft: 8 }}>
+                      μ={mean.toFixed(4)}
+                    </span>
+                    <span style={{ color: "#444", marginLeft: 6 }}>
+                      (n={arr.length})
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : (
+        <div
+          style={{
+            color: "#2a2a3a",
+            padding: "36px",
+            textAlign: "center",
+            fontSize: 11,
+            border: "1px dashed #1a1a2e",
+          }}
+        >
+          Click RUN ANALYSIS to sample steady-state densities across many initial conditions.
+          <br />
+          <span style={{ color: "#222", fontSize: 9 }}>
+            Seeds include: random · coset-pure · single-value repeats
+          </span>
+        </div>
+      )}
+
+      <div style={{ fontSize: 9, color: "#222", marginTop: 8, lineHeight: 1.6 }}>
+        Method: run fixed-width DR{base} CA, detect attractor cycle via row-hash, compute density inside cycle only.
+      </div>
+    </div>
+  );
+}
+
 // ── Main Component ────────────────────────────────────────────────────────────
 
 const AVAILABLE_BASES = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24];
@@ -402,6 +763,7 @@ export default function DigitCascade() {
   const [altPadding, setAltPadding] = useState(true);
   const [showCanvas, setShowCanvas] = useState(true);
   const [showComparison, setShowComparison] = useState(false);
+  const [showAttractor, setShowAttractor] = useState(false);
   const [readoutRows, setReadoutRows] = useState(30);
 
   const generateSeed = useCallback((type, b, len, pattern) => {
@@ -547,7 +909,8 @@ export default function DigitCascade() {
         <Toggle label="MOD-3 COSET COLORS" active={showMod3} onToggle={() => setShowMod3(!showMod3)} accent="#ffaa00" />
         <Toggle label="ALT-ROW 9-PAD READOUT" active={altPadding} onToggle={() => setAltPadding(!altPadding)} accent="#00cc88" />
         <Toggle label="CANVAS VIEW" active={showCanvas} onToggle={() => setShowCanvas(!showCanvas)} />
-        <Toggle label="COMPARE BASES" active={showComparison} onToggle={() => setShowComparison(!showComparison)} />
+        <Toggle label="COMPARE BASES"     active={showComparison} onToggle={() => setShowComparison(!showComparison)} />
+        <Toggle label="ATTRACTOR ANALYSIS" active={showAttractor} onToggle={() => setShowAttractor(!showAttractor)} accent="#cc44ff" />
       </div>
 
       {/* ── Stats panel ── */}
@@ -700,6 +1063,9 @@ export default function DigitCascade() {
           Row 0 → {Math.min(rows.length - 1, 149)}
         </div>
       </div>
+
+      {/* ── Attractor Analysis ── */}
+      {showAttractor && <AttractorAnalysisPanel base={base} />}
 
       {/* ── Cross-base comparison ── */}
       {showComparison && (
